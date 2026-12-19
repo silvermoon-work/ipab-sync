@@ -10,17 +10,38 @@
     "./core": {
       "types": "./dist/src/core/index.d.ts",
       "import": "./dist/src/core/index.js"
+    },
+    "./local": {
+      "types": "./dist/src/local/index.d.ts",
+      "import": "./dist/src/local/index.js"
+    },
+    "./app": {
+      "types": "./dist/src/app/index.d.ts",
+      "import": "./dist/src/app/index.js"
     }
   },
   "scripts": {
     "typecheck:core": "tsc -p tsconfig.core.json --noEmit",
     "typecheck": "npm run typecheck:core && tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/test/core/*.test.js",
-    "clean": "rm -rf dist"
+    "build:bundle": "npm run build && node scripts/build-bundle.mjs",
+    "test:core": "npm run build && node --test dist/test/core/*.test.js",
+    "test:local": "npm run build && node --test dist/test/local/*.test.js",
+    "test:app": "npm run build:bundle && node --test dist/test/app/*.test.js",
+    "test": "npm run build:bundle && node --test dist/test/core/*.test.js dist/test/local/*.test.js dist/test/app/*.test.js",
+    "clean": "rm -rf dist .test-tmp"
+  },
+  "dependencies": {
+    "@ipab/app-sdk": "file:./vendor/ipab-app-sdk-0.1.0.tgz",
+    "@ipab/kernel-client": "0.3.0"
+  },
+  "overrides": {
+    "@ipab/kernel-client": "$@ipab/kernel-client"
   },
   "devDependencies": {
+    "@ipab/kernel": "0.3.0",
     "@types/node": "^22.0.0",
+    "esbuild": "^0.28.0",
     "typescript": "^5.8.0"
   }
 }
