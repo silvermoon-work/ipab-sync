@@ -1566,10 +1566,10 @@ describe("M2 Group B — Concurrent Fault Scheduling Matrix (M2-FS-B01 to M2-FS-
     const chBefore = await readChannel(wbC.client, channelPath);
     assert.ok(chBefore);
 
-    // Corrupt persisted topology record on C by setting leftId to null
+    // Corrupt persisted topology record on C by setting offline rightId (index 5) to null while keeping valid leftId (index 3)
     const parsed = JSON.parse(chBefore.value.topology) as unknown[];
     const corruptTopology = JSON.stringify([
-      parsed[0], parsed[1], parsed[2], null, parsed[4], parsed[5], parsed[6],
+      parsed[0], parsed[1], parsed[2], parsed[3], parsed[4], null, parsed[6],
     ]);
     await rotateChannel(wbC.client, channelPath, chBefore.cid, {
       token: chBefore.value.token,
