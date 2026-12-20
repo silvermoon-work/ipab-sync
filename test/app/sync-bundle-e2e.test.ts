@@ -210,7 +210,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId,
           payload: encodePayloadJson({ cmd: "ready" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(
@@ -248,7 +248,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
             cmd: "initialize",
             initialTree: dir({ shared: file("v0") }),
           }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(initRes.ok, true);
@@ -260,7 +260,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId,
           payload: encodePayloadJson({ cmd: "scan" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(scanRes.ok, true);
@@ -292,7 +292,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId,
           payload: encodePayloadJson({ cmd: "scan" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(conflictScan.ok, true);
@@ -305,7 +305,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
             cmd: "create_review_ticket",
             reviewedChoices: [{ path: "shared", value: file("RESOLVED-M2"), replaces: [] }],
           }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(ticketRes.ok, true);
@@ -322,7 +322,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
             ticketId: ticketRes.ticketId,
             choices: [{ path: "shared", value: file("RESOLVED-M2"), replaces: [] }],
           }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(verdictRes.ok, true);
@@ -350,7 +350,6 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
             .slice(beforeEvents)
             .some((m) => m["kind"] === "sync-event" && m["action"] === "notify_scan"),
         "notify_scan sync-event",
-        30_000,
       );
       const snapBNotify = await readEndpointSnapshot(wbB.client, "R", "peer-B");
       assert.deepEqual(
@@ -371,7 +370,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId,
           payload: encodePayloadJson({ cmd: "status" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       const checkpoint = statusBeforeRollback.status.state;
@@ -380,7 +379,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId,
           payload: encodePayloadJson({ cmd: "rollback_isolate" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(isoRes.ok, true);
@@ -406,7 +405,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
               isolationPreservedAcrossRestart: true,
             },
           }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(restoreRes.ok, true);
@@ -415,7 +414,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId,
           payload: encodePayloadJson({ cmd: "rollback_reopen" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(reopenRes.ok, true);
@@ -460,7 +459,7 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
         await wbC.client.session.request({
           sessionId: restarted.process.sessionId,
           payload: encodePayloadJson({ cmd: "status" }),
-          timeoutMilliseconds: 30_000,
+          timeoutMilliseconds: 10_000,
         }),
       );
       assert.equal(statusAfterRestart.ok, true);

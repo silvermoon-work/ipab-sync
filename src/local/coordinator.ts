@@ -4,6 +4,7 @@ import {
   createInitialState,
   evaluateControlledRestore,
   inspectEndpointRecovery,
+  isValidPair,
   pairConfigsEqual,
   receiptsEqual,
   treesEqual,
@@ -177,20 +178,26 @@ export class LocalSyncCoordinator {
   }
 
   #serialize<T>(
-    fn: () => Promise<T>,
+    fn: (topologyCheck: {
+      readonly verifiedSides: ReadonlySet<Side>;
+      readonly unreachableErrors: ReadonlyMap<Side, unknown>;
+    }) => Promise<T>,
     options?: { readonly allowUnreachablePeers?: boolean },
   ): Promise<T> {
     if (this.#isolated) return Promise.reject(new Error("Coordinator isolated for rollback"));
     const run = this.#queue.then(async () => {
       this.#assertNotIsolated();
-      const channel = await this.#checkTopology(options);
-      const cid = channel?.cid ?? null;
-      if (channel?.value.isolated || (this.#channelCid !== undefined && this.#channelCid !== cid)) {
+      const check = await this.#checkTopology(options);
+      const cid = check.channel?.cid ?? null;
+      if (check.channel?.value.isolated || (this.#channelCid !== undefined && this.#channelCid !== cid)) {
         this.#isolated = true;
         throw new Error("Coordinator isolated or superseded by rollback");
       }
       this.#channelCid = cid;
-      return fn();
+      return fn({
+        verifiedSides: check.verifiedSides,
+        unreachableErrors: check.unreachableErrors,
+      });
     });
     this.#queue = run.then(
       () => undefined,
@@ -201,6 +208,48 @@ export class LocalSyncCoordinator {
 
   #paths(side: Side): EndpointPaths {
     return { ...this.#endpoints[side].paths, channelCid: this.#channelCid ?? null };
+  }
+
+  #parsePersistedTopology(
+    raw: string,
+    coordinatorDeviceId: string,
+  ): { readonly leftId: string; readonly rightId: string } {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("Sync workbench topology mismatch");
+    }
+    if (!Array.isArray(parsed) || parsed.length !== 7) {
+      throw new Error("Sync workbench topology mismatch");
+    }
+    const [coordId, statePath, pair, leftId, leftReceiptPath, rightId, rightReceiptPath] = parsed;
+    if (
+      typeof coordId !== "string" || coordId.length === 0 ||
+      typeof statePath !== "string" ||
+      !isValidPair(pair) ||
+      typeof leftId !== "string" || leftId.length === 0 ||
+      typeof leftReceiptPath !== "string" ||
+      typeof rightId !== "string" || rightId.length === 0 ||
+      typeof rightReceiptPath !== "string" ||
+      coordId !== coordinatorDeviceId ||
+      statePath !== this.#statePath ||
+      !pairConfigsEqual(pair, this.#pair) ||
+      leftReceiptPath !== this.#endpoints.L.paths.receiptPath ||
+      rightReceiptPath !== this.#endpoints.R.paths.receiptPath ||
+      new Set([coordId, leftId, rightId]).size !== 3
+    ) {
+      throw new Error("Sync workbench topology mismatch");
+    }
+    const canonical = JSON.stringify([
+      coordId, this.#statePath, this.#pair,
+      leftId, this.#endpoints.L.paths.receiptPath,
+      rightId, this.#endpoints.R.paths.receiptPath,
+    ]);
+    if (canonical !== raw) {
+      throw new Error("Sync workbench topology mismatch");
+    }
+    return { leftId, rightId };
   }
 
   async #checkTopology(options?: { readonly allowUnreachablePeers?: boolean }) {
@@ -226,7 +275,11 @@ export class LocalSyncCoordinator {
         throw new Error("Sync workbench topology mismatch");
       }
       this.#topology = topology;
-      return channel;
+      return {
+        channel,
+        verifiedSides: new Set<Side>(["L", "R"]),
+        unreachableErrors: new Map<Side, unknown>(),
+      };
     }
 
     const [leftRes, rightRes] = await Promise.allSettled([
@@ -248,33 +301,45 @@ export class LocalSyncCoordinator {
         throw new Error("Sync workbench topology mismatch");
       }
       this.#topology = topology;
-      return channel;
+      return {
+        channel,
+        verifiedSides: new Set<Side>(["L", "R"]),
+        unreachableErrors: new Map<Side, unknown>(),
+      };
     }
 
-    // One or both peers are temporarily unreachable during recovery: validate reachable
-    // identities against the persisted channel topology so an available side can still settle.
+    // One or both peers are temporarily unreachable during recovery: strictly validate
+    // the persisted topology record and only mark peers whose physical deviceId matched.
     if (!channel) {
       throw leftRes.status === "rejected" ? leftRes.reason : (rightRes as PromiseRejectedResult).reason;
     }
-    const parsed = JSON.parse(channel.value.topology) as [
-      string, string, PairConfig, string, string, string, string,
-    ];
-    const [coordId, statePath, pair, leftId, leftReceiptPath, rightId, rightReceiptPath] = parsed;
-    if (
-      coordId !== coordinator.deviceId ||
-      statePath !== this.#statePath ||
-      !pairConfigsEqual(pair, this.#pair) ||
-      leftReceiptPath !== this.#endpoints.L.paths.receiptPath ||
-      rightReceiptPath !== this.#endpoints.R.paths.receiptPath ||
-      new Set([coordId, leftId, rightId]).size !== 3 ||
-      (leftRes.status === "fulfilled" && leftRes.value.deviceId !== leftId) ||
-      (rightRes.status === "fulfilled" && rightRes.value.deviceId !== rightId) ||
-      (this.#topology && this.#topology !== channel.value.topology)
-    ) {
+    const { leftId, rightId } = this.#parsePersistedTopology(
+      channel.value.topology,
+      coordinator.deviceId,
+    );
+    const verifiedSides = new Set<Side>();
+    const unreachableErrors = new Map<Side, unknown>();
+    if (leftRes.status === "fulfilled") {
+      if (leftRes.value.deviceId !== leftId) {
+        throw new Error("Sync workbench topology mismatch");
+      }
+      verifiedSides.add("L");
+    } else {
+      unreachableErrors.set("L", leftRes.reason);
+    }
+    if (rightRes.status === "fulfilled") {
+      if (rightRes.value.deviceId !== rightId) {
+        throw new Error("Sync workbench topology mismatch");
+      }
+      verifiedSides.add("R");
+    } else {
+      unreachableErrors.set("R", rightRes.reason);
+    }
+    if (this.#topology && this.#topology !== channel.value.topology) {
       throw new Error("Sync workbench topology mismatch");
     }
     this.#topology = channel.value.topology;
-    return channel;
+    return { channel, verifiedSides, unreachableErrors };
   }
 
   async #rotateChannels(isolated: boolean): Promise<void> {
@@ -396,10 +461,10 @@ export class LocalSyncCoordinator {
    * Must complete before admitting fresh scans or verdicts.
    */
   async recover(signal?: AbortSignal): Promise<ScanOperationResult> {
-    return this.#serialize(async () => {
+    return this.#serialize(async (topologyCheck) => {
       this.#assertNotIsolated();
       const sig = this.#composeSignal(signal);
-      return this.#recoverUnlocked(sig);
+      return this.#recoverUnlocked(sig, topologyCheck);
     }, { allowUnreachablePeers: true });
   }
 
@@ -892,7 +957,13 @@ export class LocalSyncCoordinator {
     }
   }
 
-  async #recoverUnlocked(signal?: AbortSignal): Promise<ScanOperationResult> {
+  async #recoverUnlocked(
+    signal?: AbortSignal,
+    topologyCheck?: {
+      readonly verifiedSides: ReadonlySet<Side>;
+      readonly unreachableErrors: ReadonlyMap<Side, unknown>;
+    },
+  ): Promise<ScanOperationResult> {
     const loaded = await loadWholeState(this.#coordinatorClient, {
       statePath: this.#statePath,
       signal,
@@ -935,10 +1006,19 @@ export class LocalSyncCoordinator {
       };
     }
 
-    // Reconcile every unsettled side in the active round from its same-snapshot endpoint read
+    // Reconcile all verified reachable unsettled sides first (symmetric for L-down or R-down);
+    // never read or settle a side whose physical deviceId was not verified in this recovery pass.
     const order = this.#faultHooks.sideOrder ?? (["L", "R"] as const);
+    const verifiedSides = topologyCheck?.verifiedSides ?? new Set<Side>(["L", "R"]);
+    const unreachableErrors = topologyCheck?.unreachableErrors ?? new Map<Side, unknown>();
+    const unsettledUnreachable: Side[] = [];
+
     for (const side of order) {
       if (!state.pending?.round?.unsettled.includes(side)) {
+        continue;
+      }
+      if (!verifiedSides.has(side)) {
+        unsettledUnreachable.push(side);
         continue;
       }
       const res = await this.#reconcileSide(side, state, stateCid, retainedTickets, signal);
@@ -954,6 +1034,11 @@ export class LocalSyncCoordinator {
           errorReason: state.frozenReason,
         };
       }
+    }
+
+    if (unsettledUnreachable.length > 0) {
+      const failedSide = unsettledUnreachable[0]!;
+      throw unreachableErrors.get(failedSide) ?? new Error(`Endpoint ${failedSide} is unreachable`);
     }
 
     return {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import type { KernelClient } from "@ipab/kernel-client";
 import {
   dir,
   file,
@@ -21,7 +22,7 @@ import {
   readEndpointSnapshot,
   writeUserWorkTree,
 } from "../../src/local/index.js";
-import { readChannel } from "../../src/local/channel.js";
+import { readChannel, rotateChannel } from "../../src/local/channel.js";
 import {
   WorkbenchCluster,
   type WorkbenchHandle,
@@ -300,6 +301,30 @@ describe("M2 Group B — Concurrent Fault Scheduling Matrix (M2-FS-B01 to M2-FS-
         paths,
       );
       assert.deepEqual(snapFinal.snapshot.content, userEdit);
+
+      // ABA control (Issue 5): after stop(n) has won, restore /work back to exact full E
+      // and release the delayed original write + duplicate copy; consumed old receipt ALONE
+      // must block both writes without overwriting E or stop(n)!
+      const originalE = published.state.pending!.round!.intents[stopSide].expectedInput;
+      await writeUserWorkTree(peerHandle(stopSide).wb.client, originalE, workPath);
+      const [abaLate1, abaLate2] = await Promise.all([
+        commitEndpointWrite(peerHandle(stopSide).wb.client, delayedWriteStopSide, paths),
+        commitEndpointWrite(peerHandle(stopSide).wb.client, delayedWriteStopSide, paths),
+      ]);
+      assert.equal(abaLate1.applied, false);
+      assert.equal(abaLate2.applied, false);
+      const snapAfterAba = await readEndpointSnapshot(
+        peerHandle(stopSide).wb.client,
+        stopSide,
+        peerHandle(stopSide).id,
+        paths,
+      );
+      assert.deepEqual(snapAfterAba.snapshot.content, originalE);
+      assert.deepEqual(snapAfterAba.snapshot.receipt, {
+        kind: "stop",
+        endpoint: peerHandle(stopSide).id,
+        generation: 1,
+      });
     }
   });
 
@@ -941,139 +966,148 @@ describe("M2 Group B — Concurrent Fault Scheduling Matrix (M2-FS-B01 to M2-FS-
     assert.deepEqual(readPath(rec.state!.S, "p/y"), { readable: true, value: file("RY") });
   });
 
-  it("M2-FS-B08: partial-scope confirmation clears only covered obligation, keeps round until other side settles, and admits clean round when resolutions-only", async () => {
-    const prefix = "b08-partial-scope";
-    const { coord, workPath, receiptPath } = makeCoordinator(prefix);
-    await coord.initialize(
-      dir({
-        p: dir({ x: file("v0"), y: file("v0") }),
-        sib: file("s0"),
-      }),
-    );
+  it("M2-FS-B08: partial-scope confirmation clears only covered obligation, keeps round until other side settles, and admits clean round when resolutions-only (L-online and R-online mirrors)", async () => {
+    for (const onlineSide of ["L", "R"] as const) {
+      const offlineSide: Side = onlineSide === "L" ? "R" : "L";
+      const onlineWb = peerHandle(onlineSide).wb;
+      const offlineWb = peerHandle(offlineSide).wb;
+      const prefix = `b08-partial-${onlineSide.toLowerCase()}-online`;
+      const { coord, workPath, receiptPath } = makeCoordinator(prefix);
+      await coord.initialize(
+        dir({
+          p: dir({ x: file("v0"), y: file("v0") }),
+          sib: file("s0"),
+        }),
+      );
 
-    // Establish unobserved obligations at p/x="RX" and p/y="RY" via double stop
-    await writeUserWorkTree(
-      wbA.client,
-      dir({ p: dir({ x: file("Lx"), y: file("Ly") }), sib: file("s0") }),
-      workPath,
-    );
-    await writeUserWorkTree(
-      wbB.client,
-      dir({ p: dir({ x: file("Rx"), y: file("Ry") }), sib: file("s0") }),
-      workPath,
-    );
-    await coord.scan();
-    const { ticketId } = await coord.createReviewTicket([
-      { path: "p/x", value: file("RX"), replaces: [] },
-      { path: "p/y", value: file("RY"), replaces: [] },
-    ]);
-    let dL = false;
-    let dR = false;
-    const stopCoord = makeCoordinator(prefix, {
-      async onBeforeEndpointWrite(side): Promise<"proceed" | "drop_request"> {
-        if (side === "L" && !dL) {
-          dL = true;
-          await writeUserWorkTree(
-            wbA.client,
-            dir({ p: dir({ x: file("Lx"), y: file("Ly") }), sib: file("dL") }),
-            workPath,
-          );
-        }
-        if (side === "R" && !dR) {
-          dR = true;
-          await writeUserWorkTree(
-            wbB.client,
-            dir({ p: dir({ x: file("Rx"), y: file("Ry") }), sib: file("dR") }),
-            workPath,
-          );
-        }
-        return "proceed";
-      },
-    }).coord;
-    const afterStop = await stopCoord.submitVerdict(ticketId, [
-      { path: "p/x", value: file("RX"), replaces: [] },
-      { path: "p/y", value: file("RY"), replaces: [] },
-    ]);
-    assert.deepEqual(afterStop.state?.pending?.resolutions, ["p/x", "p/y"]);
+      // Establish unobserved obligations at p/x="RX" and p/y="RY" via double stop
+      await writeUserWorkTree(
+        wbA.client,
+        dir({ p: dir({ x: file("Lx"), y: file("Ly") }), sib: file("s0") }),
+        workPath,
+      );
+      await writeUserWorkTree(
+        wbB.client,
+        dir({ p: dir({ x: file("Rx"), y: file("Ry") }), sib: file("s0") }),
+        workPath,
+      );
+      await coord.scan();
+      const { ticketId } = await coord.createReviewTicket([
+        { path: "p/x", value: file("RX"), replaces: [] },
+        { path: "p/y", value: file("RY"), replaces: [] },
+      ]);
+      let dL = false;
+      let dR = false;
+      const stopCoord = makeCoordinator(prefix, {
+        async onBeforeEndpointWrite(side): Promise<"proceed" | "drop_request"> {
+          if (side === "L" && !dL) {
+            dL = true;
+            await writeUserWorkTree(
+              wbA.client,
+              dir({ p: dir({ x: file("Lx"), y: file("Ly") }), sib: file("dL") }),
+              workPath,
+            );
+          }
+          if (side === "R" && !dR) {
+            dR = true;
+            await writeUserWorkTree(
+              wbB.client,
+              dir({ p: dir({ x: file("Rx"), y: file("Ry") }), sib: file("dR") }),
+              workPath,
+            );
+          }
+          return "proceed";
+        },
+      }).coord;
+      const afterStop = await stopCoord.submitVerdict(ticketId, [
+        { path: "p/x", value: file("RX"), replaces: [] },
+        { path: "p/y", value: file("RY"), replaces: [] },
+      ]);
+      assert.deepEqual(afterStop.state?.pending?.resolutions, ["p/x", "p/y"]);
 
-    // Now keep p/x at scan-absorbed B ("Lx"/"Rx" so O_L covers S.p.x="RX") while p/y conflicts ("Ly2"/"Ry2" -> frozen!)
-    await writeUserWorkTree(
-      wbA.client,
-      dir({ p: dir({ x: file("Lx"), y: file("Ly2") }), sib: file("s0") }),
-      workPath,
-    );
-    await writeUserWorkTree(
-      wbB.client,
-      dir({ p: dir({ x: file("Rx"), y: file("Ry2") }), sib: file("s0") }),
-      workPath,
-    );
+      // Keep p/x at scan-absorbed B ("Lx"/"Rx" so O[onlineSide] covers S.p.x="RX") while p/y conflicts ("Ly2"/"Ry2" -> frozen!)
+      await writeUserWorkTree(
+        wbA.client,
+        dir({ p: dir({ x: file("Lx"), y: file("Ly2") }), sib: file("s0") }),
+        workPath,
+      );
+      await writeUserWorkTree(
+        wbB.client,
+        dir({ p: dir({ x: file("Rx"), y: file("Ry2") }), sib: file("s0") }),
+        workPath,
+      );
 
-    // L commits ok(gen) then drops settlement response before C settles!
-    const crashOnL = makeCoordinator(prefix, {
-      sideOrder: ["L", "R"],
-      onAfterEndpointCommit(side) {
-        if (side === "L") throw new Error("DROP_B08_L_SETTLE");
-      },
-    }).coord;
-    await assert.rejects(crashOnL.scan(), /DROP_B08_L_SETTLE/);
+      // onlineSide commits ok(gen) then drops settlement response before C settles!
+      const crashOnOnline = makeCoordinator(prefix, {
+        sideOrder: [onlineSide, offlineSide],
+        onAfterEndpointCommit(side) {
+          if (side === onlineSide) throw new Error(`DROP_B08_${onlineSide}_SETTLE`);
+        },
+      }).coord;
+      await assert.rejects(crashOnOnline.scan(), new RegExp(`DROP_B08_${onlineSide}_SETTLE`));
 
-    // Take peer R temporarily offline and restart coordinator C
-    await wbB.stop();
-    await wbC.restart();
+      // Take offlineSide temporarily offline and restart coordinator C
+      await offlineWb.stop();
+      await wbC.restart();
 
-    const duringOutage = makeCoordinator(prefix, { sideOrder: ["L", "R"] }).coord;
-    try {
-      // Recover settles L first, then fails reading unavailable R
-      await assert.rejects(duringOutage.recover());
+      // Use default sideOrder ["L", "R"] to verify symmetric settlement even when L is offline!
+      const duringOutage = makeCoordinator(prefix).coord;
+      try {
+        // Recover settles verified onlineSide first, then throws for unreachable offlineSide
+        await assert.rejects(duringOutage.recover());
 
-      const midStatus = await duringOutage.status();
-      // L settled -> p/x cleared (covered by O_L), p/y RETAINED (not covered by O_L), round still active for R!
-      assert.deepEqual(midStatus.pendingUnsettled, ["R"]);
-      assert.deepEqual(midStatus.pendingResolutions, ["p/y"]);
-      assert.deepEqual(readPath(midStatus.state!.S, "p/y"), {
+        const midStatus = await duringOutage.status();
+        // onlineSide settled -> p/x cleared (covered by O), p/y RETAINED (not covered), round still active for offlineSide!
+        assert.deepEqual(midStatus.pendingUnsettled, [offlineSide]);
+        assert.deepEqual(midStatus.pendingResolutions, ["p/y"]);
+        assert.deepEqual(readPath(midStatus.state!.S, "p/y"), {
+          readable: true,
+          value: file("RY"),
+        });
+
+        // New scan while offlineSide is unsettled/down cannot start a new round
+        const genBefore = midStatus.state!.generation;
+        await assert.rejects(duringOutage.scan());
+        assert.equal((await duringOutage.status()).state?.generation, genBefore);
+      } finally {
+        await offlineWb.restart();
+      }
+
+      // offlineSide back online -> recover completes offlineSide, leaving resolutions-only ["p/y"]
+      const afterOnline = makeCoordinator(prefix).coord;
+      const rec = await afterOnline.recover();
+      assert.equal(rec.ok, true);
+      assert.equal(rec.state?.pending?.round, null);
+      assert.deepEqual(rec.state?.pending?.resolutions, ["p/y"]);
+
+      // Reload after C restart still retains ["p/y"]
+      await wbC.restart();
+      const reloaded = makeCoordinator(prefix).coord;
+      const stReloaded = await reloaded.status();
+      assert.deepEqual(stReloaded.pendingUnsettled, []);
+      assert.deepEqual(stReloaded.pendingResolutions, ["p/y"]);
+
+      // Resolutions-only state ADMITS a new clean sibling round without clearing p/y first!
+      const onlineY = onlineSide === "L" ? "Ly2" : "Ry2";
+      await writeUserWorkTree(
+        onlineWb.client,
+        dir({ p: dir({ x: file("RX"), y: file(onlineY) }), sib: file(`clean-while-y-owed-${onlineSide}`) }),
+        workPath,
+      );
+      const cleanRound = await reloaded.scan();
+      assert.equal(cleanRound.ok, true);
+      assert.deepEqual(cleanRound.state?.pending?.resolutions, ["p/y"]);
+      const snapOffline = await readEndpointSnapshot(
+        offlineWb.client,
+        offlineSide,
+        peerHandle(offlineSide).id,
+        { workPath, receiptPath },
+      );
+      assert.deepEqual(readPath(snapOffline.snapshot.content, "sib"), {
         readable: true,
-        value: file("RY"),
+        value: file(`clean-while-y-owed-${onlineSide}`),
       });
-
-      // New scan while R is unsettled/down cannot start a new round
-      const genBefore = midStatus.state!.generation;
-      await assert.rejects(duringOutage.scan());
-      assert.equal((await duringOutage.status()).state?.generation, genBefore);
-    } finally {
-      await wbB.restart();
     }
-
-    // Peer R back online -> recover completes R, leaving resolutions-only ["p/y"]
-    const afterOnline = makeCoordinator(prefix).coord;
-    const rec = await afterOnline.recover();
-    assert.equal(rec.ok, true);
-    assert.equal(rec.state?.pending?.round, null);
-    assert.deepEqual(rec.state?.pending?.resolutions, ["p/y"]);
-
-    // Reload after C restart still retains ["p/y"]
-    await wbC.restart();
-    const reloaded = makeCoordinator(prefix).coord;
-    const stReloaded = await reloaded.status();
-    assert.deepEqual(stReloaded.pendingUnsettled, []);
-    assert.deepEqual(stReloaded.pendingResolutions, ["p/y"]);
-
-    // Resolutions-only state ADMITS a new clean sibling round without clearing p/y first!
-    await writeUserWorkTree(
-      wbA.client,
-      dir({ p: dir({ x: file("RX"), y: file("Ly2") }), sib: file("clean-while-y-owed") }),
-      workPath,
-    );
-    const cleanRound = await reloaded.scan();
-    assert.equal(cleanRound.ok, true);
-    assert.deepEqual(cleanRound.state?.pending?.resolutions, ["p/y"]);
-    const snapR = await readEndpointSnapshot(wbB.client, "R", "peer-B", {
-      workPath,
-      receiptPath,
-    });
-    assert.deepEqual(readPath(snapR.snapshot.content, "sib"), {
-      readable: true,
-      value: file("clean-while-y-owed"),
-    });
   });
 
   it("M2-FS-B09: whole-parent replacement atomically persists new parent target, obligation and round, survives double stop, and clears only on lawful observation", async () => {
@@ -1316,6 +1350,243 @@ describe("M2 Group B — Concurrent Fault Scheduling Matrix (M2-FS-B01 to M2-FS-
         endpoint: "peer-A",
         generation: 1,
       });
+    }
+
+    // Sub-case 3 (Issue 6): Online paused readback -> confirm in-flight -> timeout abort -> release delayed result
+    {
+      const prefix = "b10-paused-readback";
+      let dropR = true;
+      const { coord, statePath, workPath, receiptPath } = makeCoordinator(prefix, {
+        sideOrder: ["L", "R"],
+        onBeforeEndpointWrite(side) {
+          if (side === "R" && dropR) {
+            dropR = false;
+            return "drop_request";
+          }
+          return "proceed";
+        },
+      });
+      await coord.initialize(dir({ a: file("v0"), b: file("v0") }));
+      await writeUserWorkTree(wbA.client, dir({ a: file("A1"), b: file("v0") }), workPath);
+      await writeUserWorkTree(wbB.client, dir({ a: file("v0"), b: file("B1") }), workPath);
+      const r1 = await coord.scan();
+      assert.deepEqual(r1.state?.pending?.round?.unsettled, ["R"]);
+
+      // Build a proxy around online wbB.client that deterministically pauses R's snapshot readback
+      let notifyInFlight!: () => void;
+      const inFlightStarted = new Promise<void>((r) => { notifyInFlight = r; });
+      let releaseDelayedRead!: () => void;
+      const delayedGate = new Promise<void>((r) => { releaseDelayedRead = r; });
+      let delayedUnderlying: Promise<unknown> | null = null;
+      let pauseOnce = true;
+
+      const delayedClientR = new Proxy(wbB.client, {
+        get(target, prop, receiver) {
+          if (prop === "content") {
+            return new Proxy(target.content, {
+              get(cTarget, cProp, cReceiver) {
+                if (cProp === "inspect") {
+                  return async (...args: Parameters<KernelClient["content"]["inspect"]>) => {
+                    const reqOpts = args[1];
+                    if (pauseOnce) {
+                      pauseOnce = false;
+                      // Start real readback without the client abort signal so the delayed response completes after timeout
+                      delayedUnderlying = cTarget.inspect(args[0]);
+                      notifyInFlight();
+                      const sig = reqOpts?.signal;
+                      await new Promise<void>((resolve, reject) => {
+                        if (sig?.aborted) {
+                          reject(sig.reason ?? new Error("Aborted"));
+                          return;
+                        }
+                        const onAbort = () => reject(sig?.reason ?? new Error("Aborted"));
+                        sig?.addEventListener("abort", onAbort, { once: true });
+                        void delayedGate.then(() => {
+                          sig?.removeEventListener("abort", onAbort);
+                          resolve();
+                        });
+                      });
+                      return delayedUnderlying as ReturnType<KernelClient["content"]["inspect"]>;
+                    }
+                    return cTarget.inspect(...args);
+                  };
+                }
+                return Reflect.get(cTarget, cProp, cReceiver);
+              },
+            });
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      const pausedCoord = new LocalSyncCoordinator({
+        coordinatorClient: wbC.client,
+        statePath,
+        L: { id: "peer-A", client: wbA.client, workPath, receiptPath },
+        R: { id: "peer-B", client: delayedClientR, workPath, receiptPath },
+      });
+
+      const timeoutCtrl = new AbortController();
+      const recoverPromise = pausedCoord.recover(timeoutCtrl.signal);
+      // Confirm readback request is actively in-flight on online peer R, then trigger timeout!
+      await inFlightStarted;
+      timeoutCtrl.abort(new Error("ONLINE_READBACK_TIMEOUT"));
+      await assert.rejects(recoverPromise, /ONLINE_READBACK_TIMEOUT/);
+
+      // Release delayed underlying response after timeout and wait for it to finish
+      releaseDelayedRead();
+      assert.ok(delayedUnderlying);
+      await delayedUnderlying;
+
+      // Verify: R still pending (no fabricated ok/stop), no new round admitted, L progress intact
+      const stAfterTimeout = await coord.status();
+      assert.deepEqual(stAfterTimeout.pendingUnsettled, ["R"]);
+      assert.equal(stAfterTimeout.state?.generation, 1);
+      assert.deepEqual(stAfterTimeout.state?.receipts.L, {
+        kind: "ok",
+        endpoint: "peer-A",
+        generation: 1,
+      });
+      assert.deepEqual(stAfterTimeout.state?.B.L, dir({ a: file("A1"), b: file("B1") }));
+      const blocked = planScan(stAfterTimeout.state!, {
+        L: dir({ a: file("A1"), b: file("B1") }),
+        R: dir({ a: file("v0"), b: file("B1") }),
+      });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.code, "ROUND_ACTIVE");
+
+      // Subsequent normal recovery settles R cleanly
+      const recFinal = await coord.recover();
+      assert.equal(recFinal.ok, true);
+      assert.equal(recFinal.state?.pending, undefined);
+      assert.deepEqual(recFinal.state?.receipts.R, {
+        kind: "ok",
+        endpoint: "peer-B",
+        generation: 1,
+      });
+    }
+  });
+
+  it("Astra Issue 1 regression: peer that failed initial probe is never read/settled unverified, and misbound peer on retry is rejected without freeze", async () => {
+    const prefix = "astra-issue1-unverified-peer";
+    const { coord, statePath, workPath, receiptPath } = makeCoordinator(prefix, {
+      onAfterPublishPlan() {
+        throw new Error("PAUSE_AFTER_PUBLISH");
+      },
+    });
+    await coord.initialize(dir({ a: file("v0") }));
+    await writeUserWorkTree(wbA.client, dir({ a: file("A1") }), workPath);
+    await assert.rejects(coord.scan(), /PAUSE_AFTER_PUBLISH/);
+
+    // Commit ok(1) on L so L is ready to settle during partial-offline recovery
+    const stInit = await coord.status();
+    const channelCid = await currentChannelCid(statePath);
+    const writeL = buildWriteEffectFromState(stInit.state!, "L");
+    assert.equal(
+      (await commitEndpointWrite(wbA.client, writeL, { workPath, receiptPath, channelCid })).applied,
+      true,
+    );
+
+    // Proxy for R: first kernel.inspect fails (simulating unreachable), then routes to WRONG workbench wbA!
+    let failFirstProbe = true;
+    let misboundSnapshotReads = 0;
+    const flakyMisboundClientR = new Proxy(wbB.client, {
+      get(target, prop, receiver) {
+        if (prop === "endpoint") return target.endpoint;
+        if (prop === "kernel") {
+          return new Proxy(target.kernel, {
+            get(kTarget, kProp, kReceiver) {
+              if (kProp === "inspect") {
+                return async (...args: Parameters<KernelClient["kernel"]["inspect"]>) => {
+                  if (failFirstProbe) {
+                    failFirstProbe = false;
+                    throw new Error("SIMULATED_INITIAL_PROBE_FAILURE");
+                  }
+                  // Subsequent probe returns WRONG physical workbench (wbA's deviceId!)
+                  return wbA.client.kernel.inspect(...args);
+                };
+              }
+              return Reflect.get(kTarget, kProp, kReceiver);
+            },
+          });
+        }
+        if (prop === "content") {
+          return new Proxy(target.content, {
+            get(cTarget, cProp, cReceiver) {
+              if (cProp === "inspect") {
+                return async (...args: Parameters<KernelClient["content"]["inspect"]>) => {
+                  misboundSnapshotReads += 1;
+                  return wbA.client.content.inspect(...args);
+                };
+              }
+              return Reflect.get(cTarget, cProp, cReceiver);
+            },
+          });
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const partialCoord = new LocalSyncCoordinator({
+      coordinatorClient: wbC.client,
+      statePath,
+      L: { id: "peer-A", client: wbA.client, workPath, receiptPath },
+      R: { id: "peer-B", client: flakyMisboundClientR, workPath, receiptPath },
+    });
+
+    // Pass 1: R fails initial probe -> L settles cleanly, R is NEVER read unverified, throws probe error
+    await assert.rejects(partialCoord.recover(), /SIMULATED_INITIAL_PROBE_FAILURE/);
+    assert.equal(misboundSnapshotReads, 0, "Unverified peer must never be read during recovery");
+    const stMid = await coord.status();
+    assert.equal(stMid.frozenReason, null);
+    assert.deepEqual(stMid.pendingUnsettled, ["R"]);
+    assert.deepEqual(stMid.state?.receipts.L, { kind: "ok", endpoint: "peer-A", generation: 1 });
+
+    // Pass 2: Misbound workbench is now readable on R -> rejected by topology check, NO freeze, NO settlement!
+    await assert.rejects(partialCoord.recover(), /topology mismatch|distinct workbench identities/);
+    assert.equal(misboundSnapshotReads, 0);
+    const stAfter = await coord.status();
+    assert.equal(stAfter.frozenReason, null);
+    assert.deepEqual(stAfter.pendingUnsettled, ["R"]);
+  });
+
+  it("Astra Issue 3 regression: corrupted persisted topology JSON (null deviceId / malformed) rejects partial-offline recovery", async () => {
+    const prefix = "astra-issue3-corrupt-topology";
+    const { coord, statePath, workPath, receiptPath } = makeCoordinator(prefix, {
+      onAfterPublishPlan() {
+        throw new Error("PAUSE_AFTER_PUBLISH");
+      },
+    });
+    await coord.initialize(dir({ a: file("v0") }));
+    await writeUserWorkTree(wbA.client, dir({ a: file("A1") }), workPath);
+    await assert.rejects(coord.scan(), /PAUSE_AFTER_PUBLISH/);
+
+    const stBefore = await coord.status();
+    const channelPath = `${statePath}.sync-channel`;
+    const chBefore = await readChannel(wbC.client, channelPath);
+    assert.ok(chBefore);
+
+    // Corrupt persisted topology record on C by setting leftId to null
+    const parsed = JSON.parse(chBefore.value.topology) as unknown[];
+    const corruptTopology = JSON.stringify([
+      parsed[0], parsed[1], parsed[2], null, parsed[4], parsed[5], parsed[6],
+    ]);
+    await rotateChannel(wbC.client, channelPath, chBefore.cid, {
+      token: chBefore.value.token,
+      isolated: false,
+      topology: corruptTopology,
+    });
+
+    await wbB.stop();
+    try {
+      const fresh = makeCoordinator(prefix).coord;
+      await assert.rejects(fresh.recover(), /topology mismatch/);
+      // State must remain untouched and unsettled
+      const stAfter = await fresh.status();
+      assert.equal(stAfter.stateCid, stBefore.stateCid);
+      assert.deepEqual(stAfter.pendingUnsettled, ["L", "R"]);
+    } finally {
+      await wbB.restart();
     }
   });
 });
