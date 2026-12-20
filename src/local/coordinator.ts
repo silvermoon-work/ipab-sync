@@ -176,11 +176,14 @@ export class LocalSyncCoordinator {
     return this.#isolated;
   }
 
-  #serialize<T>(fn: () => Promise<T>): Promise<T> {
+  #serialize<T>(
+    fn: () => Promise<T>,
+    options?: { readonly allowUnreachablePeers?: boolean },
+  ): Promise<T> {
     if (this.#isolated) return Promise.reject(new Error("Coordinator isolated for rollback"));
     const run = this.#queue.then(async () => {
       this.#assertNotIsolated();
-      const channel = await this.#checkTopology();
+      const channel = await this.#checkTopology(options);
       const cid = channel?.cid ?? null;
       if (channel?.value.isolated || (this.#channelCid !== undefined && this.#channelCid !== cid)) {
         this.#isolated = true;
@@ -200,25 +203,77 @@ export class LocalSyncCoordinator {
     return { ...this.#endpoints[side].paths, channelCid: this.#channelCid ?? null };
   }
 
-  async #checkTopology() {
-    const [channel, left, right, coordinator] = await Promise.all([
+  async #checkTopology(options?: { readonly allowUnreachablePeers?: boolean }) {
+    const [channel, coordinator] = await Promise.all([
       readChannel(this.#coordinatorClient, `${this.#statePath}.sync-channel`),
-      this.#endpoints.L.client.kernel.inspect(),
-      this.#endpoints.R.client.kernel.inspect(),
       this.#coordinatorClient.kernel.inspect(),
     ]);
-    if (new Set([left.deviceId, right.deviceId, coordinator.deviceId]).size !== 3) {
-      throw new Error("Expected three distinct workbench identities");
+
+    if (!options?.allowUnreachablePeers) {
+      const [left, right] = await Promise.all([
+        this.#endpoints.L.client.kernel.inspect(),
+        this.#endpoints.R.client.kernel.inspect(),
+      ]);
+      if (new Set([left.deviceId, right.deviceId, coordinator.deviceId]).size !== 3) {
+        throw new Error("Expected three distinct workbench identities");
+      }
+      const topology = JSON.stringify([
+        coordinator.deviceId, this.#statePath, this.#pair,
+        left.deviceId, this.#endpoints.L.paths.receiptPath,
+        right.deviceId, this.#endpoints.R.paths.receiptPath,
+      ]);
+      if ((channel && channel.value.topology !== topology) || (this.#topology && this.#topology !== topology)) {
+        throw new Error("Sync workbench topology mismatch");
+      }
+      this.#topology = topology;
+      return channel;
     }
-    const topology = JSON.stringify([
-      coordinator.deviceId, this.#statePath, this.#pair,
-      left.deviceId, this.#endpoints.L.paths.receiptPath,
-      right.deviceId, this.#endpoints.R.paths.receiptPath,
+
+    const [leftRes, rightRes] = await Promise.allSettled([
+      this.#endpoints.L.client.kernel.inspect(),
+      this.#endpoints.R.client.kernel.inspect(),
     ]);
-    if ((channel && channel.value.topology !== topology) || (this.#topology && this.#topology !== topology)) {
+    if (leftRes.status === "fulfilled" && rightRes.status === "fulfilled") {
+      const left = leftRes.value;
+      const right = rightRes.value;
+      if (new Set([left.deviceId, right.deviceId, coordinator.deviceId]).size !== 3) {
+        throw new Error("Expected three distinct workbench identities");
+      }
+      const topology = JSON.stringify([
+        coordinator.deviceId, this.#statePath, this.#pair,
+        left.deviceId, this.#endpoints.L.paths.receiptPath,
+        right.deviceId, this.#endpoints.R.paths.receiptPath,
+      ]);
+      if ((channel && channel.value.topology !== topology) || (this.#topology && this.#topology !== topology)) {
+        throw new Error("Sync workbench topology mismatch");
+      }
+      this.#topology = topology;
+      return channel;
+    }
+
+    // One or both peers are temporarily unreachable during recovery: validate reachable
+    // identities against the persisted channel topology so an available side can still settle.
+    if (!channel) {
+      throw leftRes.status === "rejected" ? leftRes.reason : (rightRes as PromiseRejectedResult).reason;
+    }
+    const parsed = JSON.parse(channel.value.topology) as [
+      string, string, PairConfig, string, string, string, string,
+    ];
+    const [coordId, statePath, pair, leftId, leftReceiptPath, rightId, rightReceiptPath] = parsed;
+    if (
+      coordId !== coordinator.deviceId ||
+      statePath !== this.#statePath ||
+      !pairConfigsEqual(pair, this.#pair) ||
+      leftReceiptPath !== this.#endpoints.L.paths.receiptPath ||
+      rightReceiptPath !== this.#endpoints.R.paths.receiptPath ||
+      new Set([coordId, leftId, rightId]).size !== 3 ||
+      (leftRes.status === "fulfilled" && leftRes.value.deviceId !== leftId) ||
+      (rightRes.status === "fulfilled" && rightRes.value.deviceId !== rightId) ||
+      (this.#topology && this.#topology !== channel.value.topology)
+    ) {
       throw new Error("Sync workbench topology mismatch");
     }
-    this.#topology = topology;
+    this.#topology = channel.value.topology;
     return channel;
   }
 
@@ -345,7 +400,7 @@ export class LocalSyncCoordinator {
       this.#assertNotIsolated();
       const sig = this.#composeSignal(signal);
       return this.#recoverUnlocked(sig);
-    });
+    }, { allowUnreachablePeers: true });
   }
 
   /**
