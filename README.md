@@ -41,12 +41,13 @@ npm run build:bundle    # Compile TS + build self-contained dist/bundle/entry.mj
 npm test                # Run all M1 pure-core tests + M2 local & real-kernel E2E tests
 ```
 
-> **Note on `@ipab/app-sdk/kernel`:** During M2 development, `@ipab/app-sdk` is
-> referenced via the locally packed `feat/app-sdk-abi-1.0-draft` tarball
-> (`vendor/ipab-app-sdk-0.1.0.tgz`) and bundled into the self-contained `.mjs`
-> App Bundle. Once the `ipab` main repository completes Step 4 joint review and
-> publishes `@ipab/app-sdk`, switch the dependency in `package.json` to the
-> published npm package version. `@ipab/kernel` is strictly a `devDependency`
-> test fixture and is never bundled or imported by the Sync App.
-> The npm override keeps the draft SDK and both peers on `@ipab/kernel-client@0.3.0`.
-> See the [M2 handoff](docs/handoffs/m2-sync-bundle.md) for fixture and rollback limits.
+> **Note on `@ipab/app-sdk`:** `@ipab/sync` depends directly on the published
+> `@ipab/app-sdk@0.2.0-rc.0` root entrypoint (`@ipab/app-sdk`, Kernel ABI 1.0.0)
+> together with `@ipab/kernel-client@0.3.0`, and bundles them into the
+> self-contained `dist/bundle/entry.mjs` App Bundle artifact. `@ipab/kernel`
+> (`0.3.0`) is strictly a `devDependency` test fixture for real 3-workbench E2E
+> verification and is never bundled or imported by the Sync App. While
+> `package.json` retains `engines.node >=22.0.0`, `@ipab/app-sdk@0.2.0-rc.0`
+> requires Node.js `>=22.20.0`, so local build and E2E verification must run on
+> Node.js `>=22.20.0`.
+> See the [M2 handoff](docs/handoffs/m2-sync-bundle.md) for historical M2 fixture and rollback limits.

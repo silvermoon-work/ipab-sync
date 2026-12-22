@@ -1,4 +1,4 @@
-import type { KernelApp, KernelAppContext } from "@ipab/app-sdk/kernel";
+import type { KernelApp, KernelAppContext } from "@ipab/app-sdk";
 import { KernelClient, type Payload } from "@ipab/kernel-client";
 import {
   DEFAULT_RECEIPT_PATH,
@@ -142,7 +142,7 @@ function buildPeerClient(peer: ParsedPeerArgv): KernelClient {
 }
 
 /**
- * Construct the persistent Sync `KernelApp` for `@ipab/app-sdk/kernel` (`runKernelApp`).
+ * Construct the persistent Sync `KernelApp` for `@ipab/app-sdk` (`runKernelApp`).
  * - Owns C's connection strictly through `ctx.client` (`IPAB_KERNEL_ENDPOINT`)
  * - Connects to explicit peer workbenches L and R via `@ipab/kernel-client`
  * - Returns business errors as app-defined JSON payloads (never throws fatal wire errors)

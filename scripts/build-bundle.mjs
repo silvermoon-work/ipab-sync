@@ -16,7 +16,7 @@ const metaOutPath = resolve(outDir, "bundle-meta.json");
 
 await mkdir(outDir, { recursive: true });
 
-// Bundle src/app/entry.ts + @ipab/app-sdk/kernel + @ipab/kernel-client + local/core
+// Bundle src/app/entry.ts + @ipab/app-sdk + @ipab/kernel-client + local/core
 // into ONE self-contained ESM .mjs file with zero external npm runtime dependencies.
 await build({
   entryPoints: [resolve(repoRoot, "src", "app", "entry.ts")],
@@ -28,7 +28,7 @@ await build({
   sourcemap: false,
   minify: false,
   banner: {
-    js: "// @ipab/sync self-contained ABI §5 App Bundle (bundled with @ipab/app-sdk/kernel draft)",
+    js: "// @ipab/sync self-contained App Bundle (Kernel ABI 1.0.0)",
   },
 });
 

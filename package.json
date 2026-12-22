@@ -32,11 +32,8 @@
     "clean": "rm -rf dist .test-tmp"
   },
   "dependencies": {
-    "@ipab/app-sdk": "file:./vendor/ipab-app-sdk-0.1.0.tgz",
+    "@ipab/app-sdk": "0.2.0-rc.0",
     "@ipab/kernel-client": "0.3.0"
-  },
-  "overrides": {
-    "@ipab/kernel-client": "$@ipab/kernel-client"
   },
   "devDependencies": {
     "@ipab/kernel": "0.3.0",
