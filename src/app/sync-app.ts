@@ -35,9 +35,18 @@ function readFlagValue(argv: readonly string[], idx: number, flag: string): stri
   return val;
 }
 
+const RESERVED_IPAB_LAUNCH_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9._-]*(?:=.*)?$/i;
+
+function isReservedIpabLaunchMarker(arg: string): boolean {
+  return RESERVED_IPAB_LAUNCH_MARKER_PATTERN.test(arg);
+}
+
 /**
  * Parse explicit non-secret peer workbench arguments passed via `session.start({ appCid, argv })`.
  * Coordinator C's endpoint is NEVER passed here — it comes exclusively from `IPAB_KERNEL_ENDPOINT` via `ctx.client`.
+ * Host-injected L1 reserved launch markers (`--ipab-run-id=*`, `--ipab-activity-id=*`,
+ * `--ipab-service-id=*`, and other `--ipab-*` provenance flags) are safely ignored, while
+ * any other unknown argument fails closed.
  */
 export function parseSyncAppArgv(argv: readonly string[]): ParsedSyncAppArgv {
   let statePath = DEFAULT_STATE_PATH;
@@ -101,6 +110,15 @@ export function parseSyncAppArgv(argv: readonly string[]): ParsedSyncAppArgv {
         i += 1;
         break;
       default:
+        if (isReservedIpabLaunchMarker(arg)) {
+          if (!arg.includes("=")) {
+            const next = argv[i + 1];
+            if (next !== undefined && !next.startsWith("-")) {
+              i += 1;
+            }
+          }
+          break;
+        }
         throw new Error(`Unknown Sync App argument: ${arg}`);
     }
   }

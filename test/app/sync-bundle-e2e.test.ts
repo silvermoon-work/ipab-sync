@@ -498,6 +498,47 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
       await wbC.client.session.stop({ sessionId: restarted.process.sessionId });
     }
 
+    // 12b. WI69 regression: Real session with L1 reserved --ipab-* launch markers accepts ready & scan
+    const l1MarkerArgv = [
+      ...appArgv,
+      "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+      "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+      "--ipab-service-id=svc-round2",
+    ];
+    const withMarkers = await wbC.client.session.start({ appCid, argv: l1MarkerArgv });
+    try {
+      const markerReady = decodePayloadJson<{
+        ok: boolean;
+        argv: string[];
+        errorCode?: string;
+        reason?: string;
+      }>(
+        await wbC.client.session.request({
+          sessionId: withMarkers.process.sessionId,
+          payload: encodePayloadJson({ cmd: "ready" }),
+          timeoutMilliseconds: 10_000,
+        }),
+      );
+      assert.equal(
+        markerReady.ok,
+        true,
+        `ready with L1 markers failed (errorCode=${markerReady.errorCode ?? "none"}, reason=${markerReady.reason ?? "none"})`,
+      );
+      assert.deepEqual(markerReady.argv, l1MarkerArgv);
+
+      const markerScan = decodePayloadJson<{ ok: boolean; conflicts: string[] }>(
+        await wbC.client.session.request({
+          sessionId: withMarkers.process.sessionId,
+          payload: encodePayloadJson({ cmd: "scan" }),
+          timeoutMilliseconds: 10_000,
+        }),
+      );
+      assert.equal(markerScan.ok, true);
+      assert.deepEqual(markerScan.conflicts, []);
+    } finally {
+      await wbC.client.session.stop({ sessionId: withMarkers.process.sessionId });
+    }
+
     // 13. S02: Revoking appCid blocks subsequent session.start
     await wbC.revokeApp(appCid);
     await assert.rejects(
