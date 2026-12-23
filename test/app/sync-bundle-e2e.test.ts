@@ -5,6 +5,8 @@ import { after, before, describe, it } from "node:test";
 import type { Process } from "@ipab/kernel-client";
 import { dir, file, type ControlledRestoreEvidence } from "../../src/core/index.js";
 import {
+  computePureTypeTid,
+  downloadFileBytes,
   readEndpointSnapshot,
   writeUserWorkTree,
 } from "../../src/local/index.js";
@@ -108,7 +110,34 @@ describe("M2 App — Self-Contained Sync Bundle & 3-Workbench Real-Kernel E2E (L
     assert.equal(inspected.node.kind, "bundle");
     assert.equal(inspected.node.manifestCid, bundleMeta.manifestCid);
     assert.equal(inspected.node.tid, bundleMeta.tid);
+    assert.equal(bundleMeta.tid, computePureTypeTid("text/javascript"));
     assert.deepEqual(inspected.node.manifest, bundleMeta.manifest);
+    const typeYaml = (
+      await downloadFileBytes(wbC.client, committed.headCid, "/sync-app/type.yaml")
+    ).toString("utf8");
+    assert.equal(typeYaml.trim(), "contentType: text/javascript");
+    const previewJson = JSON.parse(
+      (
+        await downloadFileBytes(
+          wbC.client,
+          committed.headCid,
+          "/sync-app/preview.json",
+        )
+      ).toString("utf8"),
+    ) as Record<string, unknown>;
+    const allowedPreviewKeys = new Set([
+      "version",
+      "title",
+      "description",
+      "layout",
+      "thumbnail",
+      "snapshots",
+    ]);
+    for (const key of Object.keys(previewJson)) {
+      assert.ok(allowedPreviewKeys.has(key), `Unexpected preview.json key "${key}"`);
+    }
+    assert.equal(typeof previewJson["title"], "string");
+    assert.equal(typeof previewJson["description"], "string");
     const appCid = inspected.cid;
 
     const appArgv = [

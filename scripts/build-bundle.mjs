@@ -33,12 +33,13 @@ await build({
 });
 
 const entryBytes = await readFile(entryOutPath);
-const typeYamlBytes = Buffer.from("contentType: application/json\n", "utf8");
+const contentType = "text/javascript";
+const typeYamlBytes = Buffer.from(`contentType: ${contentType}\n`, "utf8");
 const previewJsonBytes = Buffer.from(
   JSON.stringify(
     {
       title: "IPAB Sync App",
-      summary: "Two-tree local multi-workbench synchronization coordinator",
+      description: "Two-tree local multi-workbench synchronization coordinator",
     },
     null,
     2,
@@ -65,7 +66,7 @@ const built = buildSyncBundleCar(
 
 await writeFile(carOutPath, built.carBytes);
 
-const tid = computePureTypeTid("application/json");
+const tid = computePureTypeTid(contentType);
 const meta = {
   rootCid: built.rootCid,
   manifestCid: built.manifestCid,
